@@ -8,10 +8,9 @@ import {
   FileText, GitBranch, CalendarDays, ArrowRight, ArrowUp, ArrowDown, Minus,
   Code, Zap, Eye, TrendingUp, CircleDot, Check, AlertTriangle, ArrowUpDown,
   Download, Upload, FileUp, ExternalLink, Settings, Palette,
-  Sun, Moon, Monitor, LogIn, LogOut,
+  Sun, Moon, Monitor,
 } from "lucide-react";
 import { db } from "./db.js";
-import { supabase, signInWithGitHub, signOut, onAuthStateChange } from "./supabase.js";
 import { GlowCard } from "./GlowCard.jsx";
 
 /* ═══════════════════════ 数据定义 ═══════════════════════ */
@@ -537,9 +536,6 @@ export default function App() {
   const [patMgr, setPatMgr] = useState(false);
   const [themeMode, setThemeMode] = useState(getStoredTheme);
   const [themeDrop, setThemeDrop] = useState(false);
-  const [userDrop, setUserDrop] = useState(false);
-  const [session, setSession] = useState(null);
-  const [authLoading, setAuthLoading] = useState(!!supabase);
 
   const toast = useCallback((msg, ok = true) => {
     const id = Date.now();
@@ -547,54 +543,25 @@ export default function App() {
     setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 3000);
   }, []);
 
-  // Auth state
-  useEffect(() => {
-    if (!supabase) return;
-    supabase.auth.getSession().then(({ data: { session: s } }) => {
-      setSession(s);
-      setAuthLoading(false);
-    });
-    const { data: { subscription } } = onAuthStateChange((s) => {
-      if (!s && session) { db.cancelSave(); setLoaded(false); setItems([]); }
-      setSession(s);
-      setAuthLoading(false);
-      // 清理 OAuth 回调留下的 URL hash（如 /#）
-      if (window.location.hash !== "") {
-        window.history.replaceState(null, "", window.location.pathname + window.location.search);
-      }
-    });
-    return () => subscription.unsubscribe();
-  }, []);
-
   // Load data
   useEffect(() => {
-    if (authLoading) return;
-    if (supabase && !session) { setLoaded(false); setItems([]); return; }
-    const userId = session?.user?.id;
-    Promise.all([
-      db.load(),
-      db.loadSettings(userId),
-    ]).then(([d, cloudPatterns]) => {
+    db.load().then((d) => {
       const migrated = d.map(p => {
         const actualReviews = p.history.filter((_, i) => i > 0).length;
         return p.reviewCount !== actualReviews ? { ...p, reviewCount: actualReviews } : p;
       });
       setItems(migrated);
-      if (cloudPatterns && cloudPatterns.length > 0) setPatterns(cloudPatterns);
       setLoaded(true);
-    }).catch(() => { toast("数据加载失败，使用本地缓存", false); setLoaded(true); });
-  }, [session, authLoading]);
+    }).catch(() => { toast("数据加载失败", false); setLoaded(true); });
+  }, []);
 
   // Save data
   useEffect(() => {
     if (!loaded) return;
-    const userId = session?.user?.id;
-    db.save(items, userId).catch(() => toast("云端保存失败，已保存到本地", false));
+    db.save(items).catch(() => toast("保存失败", false));
   }, [items, loaded]);
   useEffect(() => {
     saveCustomPatterns(patterns);
-    const userId = session?.user?.id;
-    if (loaded && userId) db.saveSettings(userId, patterns);
   }, [patterns]);
 
   useEffect(() => {
@@ -673,7 +640,7 @@ export default function App() {
     setShowImport(false);
   }
 
-  if (!loaded && !(supabase && !authLoading && !session)) return (<div style={{ display: "flex", justifyContent: "center", alignItems: "center", height: "100vh" }}><style>{CSS}</style><p style={{ color: "var(--txm)" }}>加载中…</p></div>);
+  if (!loaded) return (<div style={{ display: "flex", justifyContent: "center", alignItems: "center", height: "100vh" }}><style>{CSS}</style><p style={{ color: "var(--txm)" }}>加载中…</p></div>);
 
   const TABS = [
     { id: "dashboard", label: "总览", Icon: LayoutGrid },
@@ -721,24 +688,6 @@ export default function App() {
               <button className="btn btn-soft btn-sm" onClick={() => setShowImport(true)} title="导入数据"><Upload size={14} /></button>
               <button className="btn btn-soft btn-sm" onClick={() => setPatMgr(true)} title="管理算法模式"><Settings size={14} /></button>
               <button className="btn btn-pri" onClick={() => setModal({ type: "add" })}><Plus size={15} /><span className="hx">添加题目</span></button>
-              {supabase && (session ? (
-                <div style={{ position: "relative", marginLeft: 4, paddingLeft: 10, borderLeft: "1px solid var(--bd)" }}>
-                  <button onClick={() => setUserDrop(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", padding: 0, display: "flex", alignItems: "center" }}>
-                    <img src={session.user.user_metadata?.avatar_url || ""} alt="" style={{ width: 26, height: 26, borderRadius: "50%", border: "2px solid var(--bd)" }} />
-                  </button>
-                  {userDrop && <>
-                    <div style={{ position: "fixed", inset: 0, zIndex: 50 }} onClick={() => setUserDrop(false)} />
-                    <div className="sort-drop fu" style={{ right: 0, left: "auto", minWidth: 160, padding: 6 }}>
-                      <div style={{ padding: "8px 10px", fontSize: 12, color: "var(--txm)", borderBottom: "1px solid var(--bd)", marginBottom: 4 }}>
-                        {session.user.user_metadata?.user_name || session.user.email}
-                      </div>
-                      <button className="sort-drop-item" onClick={() => { signOut(); setUserDrop(false); }}>
-                        <LogOut size={13} /> 退出登录
-                      </button>
-                    </div>
-                  </>}
-                </div>
-              ) : null)}
             </div>
           </div>
           <div className="tabs" style={{ overflowX: "auto" }}>
@@ -753,25 +702,14 @@ export default function App() {
         </div>
       </header>
 
-      {supabase && !session ? (
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", minHeight: "60vh", gap: 16 }}>
-          <Sparkles size={40} color="var(--ac)" style={{ opacity: 0.6 }} />
-          <h2 style={{ fontSize: 20, fontWeight: 600 }}>请先登录</h2>
-          <p style={{ color: "var(--txm)", fontSize: 14 }}>使用 GitHub 账号登录以同步你的刷题数据</p>
-          <button className="btn btn-pri" onClick={signInWithGitHub} style={{ fontSize: 15, padding: "10px 24px", gap: 8 }}>
-            <LogIn size={18} /> GitHub 登录
-          </button>
-        </div>
-      ) : (
-        <div className="cnt">
-          {view === "dashboard" && <DashboardView items={items} due={due} mast={mast} patStats={patStats} setView={setView} patterns={patterns} />}
-          {view === "due" && <DueView due={due} setModal={setModal} patterns={patterns} />}
-          {view === "all" && <AllView items={items} filtered={filtered} filter={filter} setFilter={setFilter} patStats={patStats} setModal={setModal} search={search} setSearch={setSearch} sortBy={sortBy} setSortBy={setSortBy} patterns={patterns} />}
-          {view === "cheatsheet" && <CheatSheetView patterns={patterns} />}
-          {view === "graph" && <GraphView items={items} patterns={patterns} />}
-          {view === "report" && <ReportView items={items} patterns={patterns} />}
-        </div>
-      )}
+      <div className="cnt">
+        {view === "dashboard" && <DashboardView items={items} due={due} mast={mast} patStats={patStats} setView={setView} patterns={patterns} />}
+        {view === "due" && <DueView due={due} setModal={setModal} patterns={patterns} />}
+        {view === "all" && <AllView items={items} filtered={filtered} filter={filter} setFilter={setFilter} patStats={patStats} setModal={setModal} search={search} setSearch={setSearch} sortBy={sortBy} setSortBy={setSortBy} patterns={patterns} />}
+        {view === "cheatsheet" && <CheatSheetView patterns={patterns} />}
+        {view === "graph" && <GraphView items={items} patterns={patterns} />}
+        {view === "report" && <ReportView items={items} patterns={patterns} />}
+      </div>
     </div>
 
     {modal?.type === "add" && <AddM close={() => setModal(null)} add={addItem} items={items} patterns={patterns} />}
